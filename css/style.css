@@ -474,7 +474,7 @@ body {
 }
 
 /* =========================================================================
-   右端の引き出しタブ（白ベース・開いているタブはゴールデンイエロー）
+   右端の引き出しタブ（ゴールデンイエロー主軸・選択中はダークチャコールで反転）
    ========================================================================= */
 .drawer-tabs {
   position: fixed;
@@ -489,20 +489,20 @@ body {
 
 .drawer-tab {
   position: relative;
-  width: 60px;
-  padding: 12px 6px;
+  width: 62px;
+  padding: 13px 6px;
   border-radius: 14px 0 0 14px;
-  border: 1.5px solid var(--border-color);
+  border: 2px solid #ffffff;
   border-right: none;
-  background: rgba(255, 255, 255, 0.96);
+  background: var(--brand-yellow);
   color: var(--text-main);
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 5px;
   cursor: pointer;
-  box-shadow: -4px 4px 14px rgba(39, 37, 31, 0.12);
-  transition: background 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
+  box-shadow: -4px 4px 14px rgba(39, 37, 31, 0.22);
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
 }
 
 .drawer-tab svg {
@@ -511,15 +511,15 @@ body {
 }
 
 .drawer-tab span {
-  font-size: 0.68rem;
-  font-weight: 800;
+  font-size: 0.7rem;
+  font-weight: 900;
   white-space: nowrap;
 }
 
 .drawer-tab.is-open {
-  background: var(--brand-yellow);
-  border-color: var(--brand-yellow-hover);
-  color: var(--text-main);
+  background: var(--text-main);
+  border-color: var(--brand-yellow);
+  color: var(--brand-yellow);
 }
 
 .drawer-tab:active {
@@ -533,13 +533,13 @@ body {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #a8a29e;
+  background: #78716c;
   border: 1.5px solid #ffffff;
 }
 
 .live-dot[data-status="ready"] {
   background: var(--accent-green);
-  box-shadow: 0 0 7px rgba(22, 163, 74, 0.65);
+  box-shadow: 0 0 7px rgba(22, 163, 74, 0.75);
 }
 
 .live-dot[data-status="confirmed"] {
@@ -547,7 +547,7 @@ body {
 }
 
 .live-dot[data-status="error"] {
-  background: var(--brand-yellow);
+  background: #ea580c;
 }
 
 /* =========================================================================
