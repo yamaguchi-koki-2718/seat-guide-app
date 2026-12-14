@@ -59,17 +59,46 @@ body {
   z-index: 80;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 14px;
+  gap: 8px;
+  padding: 5px 14px;
   background: var(--brand-yellow);
   color: var(--text-main);
   font-size: 0.75rem;
   font-weight: 900;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   border: 1.5px solid #ffffff;
   box-shadow: 0 3px 12px rgba(255, 188, 13, 0.45);
   pointer-events: none;
   animation: beaconGlow 2s ease-in-out infinite alternate;
+}
+
+/* 正しいかざし向きを直感的に伝えるミニレシート見本 */
+.beacon-receipt {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  background: #ffffff;
+  border: 1.5px solid var(--text-main);
+  border-radius: 4px;
+  line-height: 1;
+  writing-mode: horizontal-tb;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.beacon-receipt-top {
+  font-size: 0.46rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: var(--text-sub);
+}
+
+.beacon-receipt-num {
+  font-size: 0.72rem;
+  font-weight: 900;
+  color: var(--text-main);
+  margin-top: 1px;
 }
 
 .camera-bezel-beacon.pos-top {
@@ -77,7 +106,7 @@ body {
   left: 50%;
   transform: translateX(-50%);
   border-top: none;
-  border-radius: 0 0 12px 12px;
+  border-radius: 0 0 14px 14px;
 }
 
 .camera-bezel-beacon.pos-bottom {
@@ -85,27 +114,39 @@ body {
   left: 50%;
   transform: translateX(-50%);
   border-bottom: none;
-  border-radius: 12px 12px 0 0;
+  border-radius: 14px 14px 0 0;
 }
 
 .camera-bezel-beacon.pos-left {
   top: 50%;
   left: env(safe-area-inset-left, 0px);
   transform: translateY(-50%);
-  writing-mode: vertical-rl;
-  padding: 12px 5px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 6px;
   border-left: none;
-  border-radius: 0 12px 12px 0;
+  border-radius: 0 14px 14px 0;
 }
 
 .camera-bezel-beacon.pos-right {
-  top: 28%;
+  top: 26%;
   right: env(safe-area-inset-right, 0px);
   transform: translateY(-50%);
-  writing-mode: vertical-rl;
-  padding: 12px 5px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 6px;
   border-right: none;
-  border-radius: 12px 0 0 12px;
+  border-radius: 14px 0 0 14px;
+}
+
+.camera-bezel-beacon.pos-left .beacon-label,
+.camera-bezel-beacon.pos-right .beacon-label {
+  font-size: 0.66rem;
+}
+
+.camera-bezel-beacon.pos-left .beacon-text,
+.camera-bezel-beacon.pos-right .beacon-text {
+  display: none;
 }
 
 .camera-bezel-beacon.pos-none {
@@ -537,6 +578,14 @@ body {
   border: 1.5px solid #ffffff;
 }
 
+.live-dot[data-status="idle"] {
+  display: none;
+}
+
+.live-dot[data-status="loading"] {
+  background: #f59e0b;
+}
+
 .live-dot[data-status="ready"] {
   background: var(--accent-green);
   box-shadow: 0 0 7px rgba(22, 163, 74, 0.75);
@@ -756,6 +805,21 @@ body {
 .roi-corners {
   position: absolute;
   pointer-events: none;
+}
+
+.roi-top-guide {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(39, 37, 31, 0.72);
+  color: var(--brand-yellow);
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .roi-corners .corner {

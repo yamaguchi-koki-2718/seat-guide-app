@@ -1,13 +1,11 @@
 /**
- * リアルタイム多方向 OCR エンジン（実物サーマルレシート最適化版）
+ * リアルタイム OCR エンジン（オンデマンド本気スキャン仕様／正位置専用）
  *
- * 実物レシート（TABLE 直下の極太3桁番号）の特徴に合わせて以下を実装:
- * 1. 大きめウィンドウの局所適応的二値化（手やスマホの影＋太字の中抜け防止）
- * 2. サーマル拡大文字特有の「縦方向の細かい白スジ」を埋める横方向ギャップ補完
- * 3. ページ全体ではなく「単語単位の信頼度＋文字高さ（bbox）」で特大の席番だけを採用
- *    （ORDER 7141 や日付・数量などの小さい数字、7141の部分一致 141 を確実に除外）
- * 4. 分断された数字トークン（例: "2" "1" "1"）の同一行結合
- * 5. 直近フレームの多数決（Voting）判定＆直前成功角度の優先スキャン
+ * カメラ起動中（数秒間）のみ全力処理する4つの高精度最適化:
+ * 1. 高解像度入力（1080p）＋960px解析＋ピンボケ／手ブレ自動スキップ
+ * 2. 二値化画像から「横に並んだ特大3桁の黒文字塊」を自動切り抜きして単一行モード(PSM 7)で優先認識
+ * 3. adaptive（影に強い）で未検出時は同一フレームを otsu（均一・薄印字に強い）で2段階リトライ
+ * 4. カメラOFFのまま裏でワーカーを事前ウォームアップ（warmup）して起動待ちゼロ化
  */
 
 class SeatOcrEngine {
@@ -22,15 +20,50 @@ class SeatOcrEngine {
     this.workCanvas = document.createElement('canvas');
     this.workCtx = this.workCanvas.getContext('2d', { willReadFrequently: true });
 
+    this.cropCanvas = document.createElement('canvas');
+    this.cropCtx = this.cropCanvas.getContext('2d');
+
+    // Safari でカメラ引き出しの開閉アニメーション中も映像デコードが止まらない専用動画要素
+    this.captureVideo = document.createElement('video');
+    this.captureVideo.setAttribute('playsinline', '');
+    this.captureVideo.playsInline = true;
+    this.captureVideo.muted = true;
+    this.captureVideo.autoplay = true;
+    this.captureVideo.setAttribute('aria-hidden', 'true');
+    Object.assign(this.captureVideo.style, {
+      position: 'fixed',
+      left: '0px',
+      top: '0px',
+      width: '2px',
+      height: '2px',
+      opacity: '0.01',
+      pointerEvents: 'none',
+      zIndex: '-1',
+    });
+    document.body.appendChild(this.captureVideo);
+
     this.stream = null;
     this.worker = null;
+    this.workerPromise = null;
+    this.currentPsm = null;
     this.isRunning = false;
     this.isProcessing = false;
     this.timerId = null;
 
     this.recentMatches = [];
-    this.lastSuccessAngle = 0;
     this.cooldownUntil = 0;
+    this.blurSkipCount = 0;
+  }
+
+  /**
+   * カメラを起動せず、裏で Tesseract ワーカーのみ事前準備する
+   */
+  async warmup() {
+    try {
+      await this.ensureWorker(false);
+    } catch (err) {
+      console.warn('OCR warmup skipped:', err);
+    }
   }
 
   async start() {
@@ -47,14 +80,15 @@ class SeatOcrEngine {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: cfg.CAMERA_FACING_MODE },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
         },
         audio: false,
       });
 
       this.videoEl.srcObject = this.stream;
-      await this.videoEl.play();
+      this.captureVideo.srcObject = this.stream;
+      await Promise.allSettled([this.videoEl.play(), this.captureVideo.play()]);
     } catch (err) {
       console.error('Camera start failed:', err);
       const msg =
@@ -66,10 +100,12 @@ class SeatOcrEngine {
     }
 
     this.isRunning = true;
+    this.blurSkipCount = 0;
 
     try {
-      await this.ensureWorker();
-      this.onStatus('スキャン待機中（向き自由・かざすだけ）', 'ready');
+      await this.ensureWorker(true);
+      if (!this.isRunning) return;
+      this.onStatus('スキャン中（まっすぐ上向きにかざす）', 'ready');
       this.scheduleNextTick();
     } catch (err) {
       console.error('OCR worker init failed:', err);
@@ -79,6 +115,7 @@ class SeatOcrEngine {
 
   stop() {
     this.isRunning = false;
+    this.isProcessing = false;
     if (this.timerId) {
       clearTimeout(this.timerId);
       this.timerId = null;
@@ -88,6 +125,7 @@ class SeatOcrEngine {
       this.stream = null;
     }
     this.videoEl.srcObject = null;
+    this.captureVideo.srcObject = null;
     this.resetConsecutive();
     this.onStatus('カメラ停止中', 'idle');
   }
@@ -97,27 +135,44 @@ class SeatOcrEngine {
     this.onCandidate(null, 0);
   }
 
-  async ensureWorker() {
+  async ensureWorker(showStatus = true) {
     if (this.worker) return this.worker;
+    if (this.workerPromise) return this.workerPromise;
+
     if (typeof window.Tesseract === 'undefined') {
       throw new Error('Tesseract.js が読み込まれていません');
     }
 
-    this.onStatus('OCRエンジン準備中...', 'loading');
-    const worker = await window.Tesseract.createWorker('eng');
-    await worker.setParameters({
-      tessedit_char_whitelist: '0123456789',
-      tessedit_pageseg_mode: window.APP_CONFIG.OCR.TESSERACT_PSM,
-    });
-    this.worker = worker;
-    return worker;
+    if (showStatus) {
+      this.onStatus('OCRエンジン準備中...', 'loading');
+    }
+
+    this.workerPromise = (async () => {
+      const worker = await window.Tesseract.createWorker('eng');
+      const defaultPsm = window.APP_CONFIG.OCR.TESSERACT_PSM || '11';
+      await worker.setParameters({
+        tessedit_char_whitelist: '0123456789',
+        tessedit_pageseg_mode: defaultPsm,
+        // 背景や手ブレのノイズを誤学習して精度が落ちるのを防ぐ
+        classify_enable_learning: '0',
+        classify_enable_adaptive_matcher: '0',
+      });
+      this.currentPsm = defaultPsm;
+      this.worker = worker;
+      return worker;
+    })();
+
+    try {
+      return await this.workerPromise;
+    } finally {
+      this.workerPromise = null;
+    }
   }
 
-  getOrderedAngles() {
-    const cfgAngles = window.APP_CONFIG.OCR.SCAN_ANGLES;
-    const base = Array.isArray(cfgAngles) && cfgAngles.length ? cfgAngles : [0];
-    if (!base.includes(this.lastSuccessAngle)) return base;
-    return [this.lastSuccessAngle, ...base.filter((a) => a !== this.lastSuccessAngle)];
+  async setWorkerPsm(psm) {
+    if (!this.worker || this.currentPsm === psm) return;
+    await this.worker.setParameters({ tessedit_pageseg_mode: psm });
+    this.currentPsm = psm;
   }
 
   scheduleNextTick() {
@@ -130,39 +185,70 @@ class SeatOcrEngine {
 
   async processVideoFrame() {
     if (!this.isRunning || this.isProcessing) return;
-    if (this.videoEl.readyState < 2 || !this.videoEl.videoWidth) return;
     if (Date.now() < this.cooldownUntil) return;
+
+    const srcVideo =
+      this.captureVideo && this.captureVideo.readyState >= 2 && this.captureVideo.videoWidth
+        ? this.captureVideo
+        : this.videoEl;
+
+    if (!srcVideo || srcVideo.readyState < 2 || !srcVideo.videoWidth) return;
+    if (srcVideo.paused) {
+      srcVideo.play().catch(() => {});
+    }
 
     this.isProcessing = true;
     try {
       const cfg = window.APP_CONFIG.OCR;
-      const vw = this.videoEl.videoWidth;
-      const vh = this.videoEl.videoHeight;
+      const pre = cfg.PREPROCESS;
+      const vw = srcVideo.videoWidth;
+      const vh = srcVideo.videoHeight;
 
       const sx = Math.floor(vw * cfg.ROI.x);
       const sy = Math.floor(vh * cfg.ROI.y);
       const sw = Math.floor(vw * cfg.ROI.width);
       const sh = Math.floor(vh * cfg.ROI.height);
 
-      const angles = this.getOrderedAngles();
-      let found = null;
+      // 1次パス：影・斜め照明に強い adaptive 二値化
+      const pass1 = this.preprocessSource(srcVideo, sx, sy, sw, sh, {
+        method: pre.BINARIZE_METHOD || 'adaptive',
+        contrast: pre.CONTRAST || 1.45,
+        checkSharpness: true,
+      });
 
-      for (const angle of angles) {
-        if (!this.isRunning) break;
-        const canvas = this.preprocessSource(this.videoEl, sx, sy, sw, sh, angle);
-        const res = await this.recognizeCanvasOnly(canvas);
+      // ピンボケ・激しい手ブレのフレームはスキップ（3回連続スキップ時は安全のため強制解析）
+      const minSharpness = pre.MIN_SHARPNESS_SCORE || 0;
+      if (minSharpness > 0 && pass1.sharpness < minSharpness && this.blurSkipCount < 3) {
+        this.blurSkipCount += 1;
+        this.drawDebugCanvas(pass1.canvas, null);
+        return;
+      }
+      this.blurSkipCount = 0;
+
+      let res = await this.recognizeWithCropPriority(pass1);
+      if (res.matchedSeat) {
+        this.drawDebugCanvas(pass1.canvas, res.bbox);
+        this.handleFrameMatch(res);
+        return;
+      }
+
+      // 2次パス：均一照明・薄印字に強い大津の二値化(otsu)で同一フレームをリトライ
+      if (this.isRunning && pre.ENABLE_DUAL_PASS_OTSU && (pre.BINARIZE_METHOD || 'adaptive') === 'adaptive') {
+        const pass2 = this.preprocessSource(srcVideo, sx, sy, sw, sh, {
+          method: 'otsu',
+          contrast: (pre.CONTRAST || 1.45) + 0.15,
+          checkSharpness: false,
+        });
+        res = await this.recognizeWithCropPriority(pass2);
         if (res.matchedSeat) {
-          this.lastSuccessAngle = angle;
-          this.drawDebugCanvas(canvas, res.bbox, angle);
-          found = res;
-          break;
-        }
-        if (angle === angles[0]) {
-          this.drawDebugCanvas(canvas, null, angle);
+          this.drawDebugCanvas(pass2.canvas, res.bbox);
+          this.handleFrameMatch(res);
+          return;
         }
       }
 
-      this.handleFrameMatch(found);
+      this.drawDebugCanvas(pass1.canvas, null);
+      this.handleFrameMatch(null);
     } catch (err) {
       console.warn('OCR frame error:', err);
     } finally {
@@ -172,36 +258,202 @@ class SeatOcrEngine {
 
   async recognizeStaticImage(imgEl) {
     try {
-      await this.ensureWorker();
-      this.onStatus('テスト画像を多方向解析中...', 'loading');
-      const angles = window.APP_CONFIG.OCR.SCAN_ANGLES || [0, 180, 90, 270];
-      let lastRes = { matchedSeat: null, rawText: '', confidence: 0, angle: 0 };
+      await this.ensureWorker(true);
+      this.onStatus('テスト画像を解析中...', 'loading');
+      const pre = window.APP_CONFIG.OCR.PREPROCESS;
 
-      for (const angle of angles) {
-        const canvas = this.preprocessSource(imgEl, 0, 0, imgEl.naturalWidth, imgEl.naturalHeight, angle);
-        const res = await this.recognizeCanvasOnly(canvas);
-        lastRes = { ...res, angle };
-        if (res.matchedSeat) {
-          this.drawDebugCanvas(canvas, res.bbox, angle);
-          this.onStatus(
-            `テスト認識成功: ${res.matchedSeat}番 (${angle}°, 信頼度 ${Math.round(res.confidence)}%)`,
-            'confirmed'
-          );
-          this.onConfirm(res.matchedSeat, 'ocr');
-          return lastRes;
-        }
-        if (angle === angles[0]) {
-          this.drawDebugCanvas(canvas, null, angle);
-        }
+      const pass1 = this.preprocessSource(imgEl, 0, 0, imgEl.naturalWidth, imgEl.naturalHeight, {
+        method: pre.BINARIZE_METHOD || 'adaptive',
+        contrast: pre.CONTRAST || 1.45,
+        checkSharpness: false,
+      });
+      let res = await this.recognizeWithCropPriority(pass1);
+
+      if (!res.matchedSeat && pre.ENABLE_DUAL_PASS_OTSU) {
+        const pass2 = this.preprocessSource(imgEl, 0, 0, imgEl.naturalWidth, imgEl.naturalHeight, {
+          method: 'otsu',
+          contrast: (pre.CONTRAST || 1.45) + 0.15,
+          checkSharpness: false,
+        });
+        const res2 = await this.recognizeWithCropPriority(pass2);
+        if (res2.matchedSeat) res = res2;
       }
 
-      this.onStatus(`テスト認識: 該当なし（読取: "${lastRes.rawText || '-'}"）`, 'ready');
-      return lastRes;
+      this.drawDebugCanvas(pass1.canvas, res.matchedSeat ? res.bbox : null);
+
+      if (res.matchedSeat) {
+        this.onStatus(
+          `テスト認識成功: ${res.matchedSeat}番 (信頼度 ${Math.round(res.confidence)}%)`,
+          'confirmed'
+        );
+        this.onConfirm(res.matchedSeat, 'ocr');
+        return res;
+      }
+
+      this.onStatus(`テスト認識: 該当なし（読取: "${res.rawText || '-'}"）`, 'ready');
+      return res;
     } catch (err) {
       console.error('Static image OCR failed:', err);
       this.onStatus('テスト画像の解析に失敗しました', 'error');
       return { matchedSeat: null, rawText: '', confidence: 0 };
     }
+  }
+
+  /**
+   * 1. 特大3桁の数字ブロブを自動切り抜きし、単一行モード(PSM 7)で優先認識
+   * 2. 取れない場合のみ、ROI全体(PSM 11)でフォールバック認識
+   */
+  async recognizeWithCropPriority({ canvas, binary, width, height }) {
+    const cfg = window.APP_CONFIG.OCR;
+    const pre = cfg.PREPROCESS;
+
+    if (pre.ENABLE_DIGIT_CROP_PSM7 && binary) {
+      const candidateBoxes = this.findThreeDigitGroups(binary, width, height);
+      for (const box of candidateBoxes.slice(0, 2)) {
+        if (!this.isRunning && this.isProcessing) break;
+        const pad = Math.max(12, Math.round(box.height * 0.32));
+        const cx0 = Math.max(0, box.x0 - pad);
+        const cy0 = Math.max(0, box.y0 - pad);
+        const cx1 = Math.min(width, box.x1 + pad);
+        const cy1 = Math.min(height, box.y1 + pad);
+        const cw = cx1 - cx0;
+        const ch = cy1 - cy0;
+        if (cw < 20 || ch < 16) continue;
+
+        this.cropCanvas.width = cw + 24;
+        this.cropCanvas.height = ch + 24;
+        this.cropCtx.fillStyle = '#ffffff';
+        this.cropCtx.fillRect(0, 0, this.cropCanvas.width, this.cropCanvas.height);
+        this.cropCtx.drawImage(canvas, cx0, cy0, cw, ch, 12, 12, cw, ch);
+
+        await this.setWorkerPsm('7');
+        const { data } = await this.worker.recognize(this.cropCanvas);
+        const digits = (data.text || '').replace(/[^0-9]/g, '');
+        const conf = typeof data.confidence === 'number' ? data.confidence : 0;
+
+        if (digits.length === 3 && conf >= cfg.MIN_CONFIDENCE && this.isValidSeatCandidate(digits)) {
+          const minSide = Math.min(width, height);
+          return {
+            matchedSeat: digits,
+            rawText: digits,
+            confidence: conf,
+            heightRatio: minSide > 0 ? box.height / minSide : 0,
+            bbox: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 },
+          };
+        }
+      }
+    }
+
+    await this.setWorkerPsm(cfg.TESSERACT_PSM || '11');
+    return this.recognizeCanvasOnly(canvas);
+  }
+
+  /**
+   * 二値化画像（黒=0, 白=255）から「横に並んだ特大3桁数字」の矩形候補を抽出
+   */
+  findThreeDigitGroups(bin, w, h) {
+    const minSide = Math.min(w, h);
+    const minH = minSide * (window.APP_CONFIG.OCR.MIN_DIGIT_HEIGHT_RATIO || 0.05);
+    const maxH = minSide * 0.62;
+    const visited = new Uint8Array(w * h);
+    const blobs = [];
+
+    // 高速スキャン用の整数スタック（最大ピクセル数制限で安全）
+    const stack = [];
+
+    for (let y = 2; y < h - 2; y += 2) {
+      const row = y * w;
+      for (let x = 2; x < w - 2; x += 2) {
+        const startIdx = row + x;
+        if (bin[startIdx] !== 0 || visited[startIdx]) continue;
+
+        let minX = x, maxX = x, minY = y, maxY = y, area = 0;
+        visited[startIdx] = 1;
+        stack.push(startIdx);
+
+        while (stack.length > 0) {
+          const idx = stack.pop();
+          const py = (idx / w) | 0;
+          const px = idx - py * w;
+          area += 1;
+          if (px < minX) minX = px;
+          if (px > maxX) maxX = px;
+          if (py < minY) minY = py;
+          if (py > maxY) maxY = py;
+
+          if (px > 0 && bin[idx - 1] === 0 && !visited[idx - 1]) {
+            visited[idx - 1] = 1;
+            stack.push(idx - 1);
+          }
+          if (px < w - 1 && bin[idx + 1] === 0 && !visited[idx + 1]) {
+            visited[idx + 1] = 1;
+            stack.push(idx + 1);
+          }
+          if (py > 0 && bin[idx - w] === 0 && !visited[idx - w]) {
+            visited[idx - w] = 1;
+            stack.push(idx - w);
+          }
+          if (py < h - 1 && bin[idx + w] === 0 && !visited[idx + w]) {
+            visited[idx + w] = 1;
+            stack.push(idx + w);
+          }
+        }
+
+        const bw = maxX - minX + 1;
+        const bh = maxY - minY + 1;
+        if (bh < minH || bh > maxH) continue;
+        const aspect = bw / bh;
+        if (aspect < 0.14 || aspect > 1.3) continue;
+        const fill = area / (bw * bh);
+        if (fill < 0.14 || fill > 0.92) continue;
+
+        blobs.push({
+          x0: minX,
+          y0: minY,
+          x1: maxX,
+          y1: maxY,
+          width: bw,
+          height: bh,
+          cy: (minY + maxY) / 2,
+        });
+      }
+    }
+
+    if (blobs.length < 3) return [];
+    blobs.sort((a, b) => a.x0 - b.x0);
+
+    const groups = [];
+    for (let i = 0; i < blobs.length - 2; i++) {
+      const b0 = blobs[i];
+      for (let j = i + 1; j < blobs.length - 1; j++) {
+        const b1 = blobs[j];
+        const gap01 = b1.x0 - b0.x1;
+        if (gap01 < -b0.height * 0.15 || gap01 > b0.height * 0.9) continue;
+        if (Math.abs(b1.cy - b0.cy) > b0.height * 0.35) continue;
+        if (Math.abs(b1.height - b0.height) > b0.height * 0.35) continue;
+
+        for (let k = j + 1; k < blobs.length; k++) {
+          const b2 = blobs[k];
+          const gap12 = b2.x0 - b1.x1;
+          if (gap12 < -b1.height * 0.15 || gap12 > b1.height * 0.9) continue;
+          if (Math.abs(b2.cy - b0.cy) > b0.height * 0.35) continue;
+          if (Math.abs(b2.height - b0.height) > b0.height * 0.35) continue;
+
+          const avgH = (b0.height + b1.height + b2.height) / 3;
+          groups.push({
+            x0: Math.min(b0.x0, b1.x0, b2.x0),
+            y0: Math.min(b0.y0, b1.y0, b2.y0),
+            x1: Math.max(b0.x1, b1.x1, b2.x1),
+            y1: Math.max(b0.y1, b1.y1, b2.y1),
+            height: avgH,
+          });
+        }
+      }
+    }
+
+    // 最も大きい3桁数字グループ（TABLE番号）を先頭に並べる
+    groups.sort((a, b) => b.height - a.height);
+    return groups;
   }
 
   drawDebugCanvas(canvas, bbox) {
@@ -219,40 +471,24 @@ class SeatOcrEngine {
   }
 
   /**
-   * Canvas 前処理:
-   * 1. サイズ正規化＆回転(0/90/180/270)
-   * 2. グレースケール＋コントラスト強調
-   * 3. 3x3平滑化（モアレ・感熱ドット軽減）
-   * 4. 大きめウィンドウの局所適応的二値化（斜めの影＋極太文字の中抜け防止）
-   * 5. サーマル縦スジ補完（横方向の1〜2px白ギャップを黒埋め）
+   * Canvas 前処理（正位置0°専用）
    */
-  preprocessSource(sourceEl, sx, sy, sw, sh, angleDeg = 0) {
+  preprocessSource(sourceEl, sx, sy, sw, sh, opts = {}) {
     const pre = window.APP_CONFIG.OCR.PREPROCESS;
-    const maxSide = pre.MAX_SIDE_PX || 720;
+    const maxSide = pre.MAX_SIDE_PX || 960;
     const scaleFactor = Math.min(1.5, maxSide / Math.max(sw, sh));
-    const rw = Math.max(1, Math.round(sw * scaleFactor));
-    const rh = Math.max(1, Math.round(sh * scaleFactor));
-    const rotated90 = angleDeg === 90 || angleDeg === 270;
-
-    const cw = rotated90 ? rh : rw;
-    const ch = rotated90 ? rw : rh;
+    const cw = Math.max(1, Math.round(sw * scaleFactor));
+    const ch = Math.max(1, Math.round(sh * scaleFactor));
 
     this.workCanvas.width = cw;
     this.workCanvas.height = ch;
-
-    this.workCtx.save();
-    this.workCtx.translate(cw / 2, ch / 2);
-    if (angleDeg) {
-      this.workCtx.rotate((angleDeg * Math.PI) / 180);
-    }
-    this.workCtx.drawImage(sourceEl, sx, sy, sw, sh, -rw / 2, -rh / 2, rw, rh);
-    this.workCtx.restore();
+    this.workCtx.drawImage(sourceEl, sx, sy, sw, sh, 0, 0, cw, ch);
 
     const imgData = this.workCtx.getImageData(0, 0, cw, ch);
     const data = imgData.data;
     const total = cw * ch;
     const gray = new Uint8Array(total);
-    const contrast = pre.CONTRAST || 1.4;
+    const contrast = opts.contrast || pre.CONTRAST || 1.45;
 
     for (let i = 0, p = 0; p < total; i += 4, p++) {
       let g = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
@@ -261,6 +497,9 @@ class SeatOcrEngine {
       else if (g > 255) g = 255;
       gray[p] = g;
     }
+
+    // 中央領域の隣接差分平均でピンボケ／手ブレを高速判定
+    const sharpness = opts.checkSharpness ? this.computeCenterSharpness(gray, cw, ch) : 999;
 
     // 軽い3x3ボックス平滑化
     let srcGray = gray;
@@ -283,9 +522,9 @@ class SeatOcrEngine {
     }
 
     if (pre.BINARIZE) {
-      const method = pre.BINARIZE_METHOD || 'adaptive';
+      const method = opts.method || pre.BINARIZE_METHOD || 'adaptive';
       if (method === 'adaptive') {
-        this.applyAdaptiveThreshold(srcGray, cw, ch, pre.ADAPTIVE_RADIUS || 28, pre.ADAPTIVE_OFFSET || 14);
+        this.applyAdaptiveThreshold(srcGray, cw, ch, pre.ADAPTIVE_RADIUS || 34, pre.ADAPTIVE_OFFSET || 14);
       } else {
         const threshold =
           method === 'otsu' ? this.computeOtsuThreshold(srcGray) : (pre.FIXED_THRESHOLD || 135);
@@ -294,7 +533,6 @@ class SeatOcrEngine {
         }
       }
 
-      // サーマル拡大文字の「縦方向かすれ（1〜2pxの白スジ）」を横方向で埋める
       if (pre.FILL_THERMAL_GAPS) {
         this.fillHorizontalWhiteGaps(srcGray, cw, ch);
       }
@@ -310,7 +548,30 @@ class SeatOcrEngine {
     }
 
     this.workCtx.putImageData(imgData, 0, 0);
-    return this.workCanvas;
+    return {
+      canvas: this.workCanvas,
+      binary: pre.BINARIZE ? srcGray : null,
+      width: cw,
+      height: ch,
+      sharpness,
+    };
+  }
+
+  computeCenterSharpness(gray, w, h) {
+    const xStart = Math.floor(w * 0.2);
+    const xEnd = Math.floor(w * 0.8);
+    const yStart = Math.floor(h * 0.2);
+    const yEnd = Math.floor(h * 0.8);
+    let sum = 0;
+    let count = 0;
+    for (let y = yStart; y < yEnd; y += 3) {
+      const row = y * w;
+      for (let x = xStart; x < xEnd - 1; x += 3) {
+        sum += Math.abs(gray[row + x] - gray[row + x + 1]);
+        count += 1;
+      }
+    }
+    return count > 0 ? sum / count : 0;
   }
 
   /**
@@ -418,10 +679,9 @@ class SeatOcrEngine {
     const rawDigits = rawStr.replace(/[^0-9]/g, '');
 
     const minSide = Math.min(canvas.width, canvas.height);
-    const minDigitHeight = minSide * (cfg.MIN_DIGIT_HEIGHT_RATIO || 0.055);
+    const minDigitHeight = minSide * (cfg.MIN_DIGIT_HEIGHT_RATIO || 0.05);
     const words = Array.isArray(data.words) ? data.words : [];
 
-    // 1. 単語単位で数字トークンを抽出（位置・高さ・信頼度つき）
     const digitTokens = words
       .map((w) => {
         const digits = (w.text || '').replace(/[^0-9]/g, '');
@@ -441,7 +701,6 @@ class SeatOcrEngine {
 
     const candidates = [];
 
-    // 2. 単独でちょうど3桁（100〜299かつ登録済み）の単語を候補に追加
     for (const t of digitTokens) {
       if (t.digits.length === 3 && t.confidence >= cfg.MIN_CONFIDENCE && this.isValidSeatCandidate(t.digits)) {
         candidates.push({
@@ -454,9 +713,8 @@ class SeatOcrEngine {
       }
     }
 
-    // 3. 文字間が広くて "2" "1" "1" や "21" "1" に分断されたケースを同一行結合で復元
     const shortTokens = digitTokens
-      .filter((t) => t.digits.length <= 2 && t.confidence >= Math.max(30, cfg.MIN_CONFIDENCE - 12))
+      .filter((t) => t.digits.length <= 2 && t.confidence >= Math.max(28, cfg.MIN_CONFIDENCE - 10))
       .sort((a, b) => a.bbox.x0 - b.bbox.x0);
 
     for (let i = 0; i < shortTokens.length; i++) {
@@ -469,10 +727,10 @@ class SeatOcrEngine {
 
       for (let j = i + 1; j < shortTokens.length && combinedDigits.length < 3; j++) {
         const cur = shortTokens[j];
-        const sameRow = Math.abs(cur.cy - first.cy) <= first.height * 0.4;
-        const similarHeight = Math.abs(cur.height - first.height) <= first.height * 0.4;
+        const sameRow = Math.abs(cur.cy - first.cy) <= first.height * 0.45;
+        const similarHeight = Math.abs(cur.height - first.height) <= first.height * 0.45;
         const gap = cur.bbox.x0 - prev.bbox.x1;
-        const closeHoriz = gap >= -first.height * 0.15 && gap <= first.height * 0.9;
+        const closeHoriz = gap >= -first.height * 0.15 && gap <= first.height * 0.95;
 
         if (sameRow && similarHeight && closeHoriz) {
           combinedDigits += cur.digits;
@@ -500,7 +758,6 @@ class SeatOcrEngine {
       }
     }
 
-    // 4. 文字高さ＆信頼度が最も高い候補を採用（特大の TABLE 番号を最優先）
     if (candidates.length > 0) {
       candidates.sort((a, b) => b.score - a.score);
       const best = candidates[0];
@@ -508,68 +765,83 @@ class SeatOcrEngine {
         matchedSeat: best.seatId,
         rawText: rawDigits,
         confidence: best.confidence,
+        heightRatio: minSide > 0 ? best.height / minSide : 0,
         bbox: best.bbox,
       };
     }
 
-    // 5. フォールバック：単語配列が空の場合のみ厳密な単語境界(\b[12]\d{2}\b)でチェック
     const pageConf = typeof data.confidence === 'number' ? data.confidence : 0;
     if (words.length === 0 && pageConf >= cfg.MIN_CONFIDENCE) {
       const exactMatches = rawStr.match(/\b[12]\d{2}\b/g) || [];
       for (const cand of exactMatches) {
         if (this.isValidSeatCandidate(cand)) {
-          return { matchedSeat: cand, rawText: rawDigits, confidence: pageConf, bbox: null };
+          return { matchedSeat: cand, rawText: rawDigits, confidence: pageConf, heightRatio: 0, bbox: null };
         }
       }
     }
 
-    return { matchedSeat: null, rawText: rawDigits, confidence: pageConf, bbox: null };
+    return { matchedSeat: null, rawText: rawDigits, confidence: pageConf, heightRatio: 0, bbox: null };
   }
 
-  /**
-   * 直近 VOTE_WINDOW_FRAMES 回のうち REQUIRED_CONSECUTIVE_FRAMES 回一致したら自動確定
-   */
   handleFrameMatch(found) {
     const cfg = window.APP_CONFIG.OCR;
-    const windowSize = cfg.VOTE_WINDOW_FRAMES || 4;
+    const now = Date.now();
+    const windowMs = cfg.VOTE_WINDOW_MS || 3500;
     const required = cfg.REQUIRED_CONSECUTIVE_FRAMES || 2;
+    const instantConf = cfg.HIGH_CONFIDENCE_INSTANT_CONFIRM || 78;
+    const instantMinH = cfg.INSTANT_CONFIRM_MIN_HEIGHT_RATIO || 0.075;
 
-    this.recentMatches.push(found && found.matchedSeat ? found.matchedSeat : null);
-    if (this.recentMatches.length > windowSize) {
-      this.recentMatches.shift();
-    }
+    this.recentMatches = this.recentMatches.filter((m) => now - m.ts <= windowMs);
 
-    const counts = {};
-    let bestSeat = null;
-    let bestCount = 0;
-
-    for (const s of this.recentMatches) {
-      if (!s) continue;
-      counts[s] = (counts[s] || 0) + 1;
-      if (counts[s] > bestCount) {
-        bestCount = counts[s];
-        bestSeat = s;
+    if (found && found.matchedSeat) {
+      if (found.confidence >= instantConf && found.heightRatio >= instantMinH) {
+        this.triggerConfirm(found.matchedSeat);
+        return;
       }
+      this.recentMatches.push({ seatId: found.matchedSeat, ts: now });
     }
 
-    if (!bestSeat) {
+    if (this.recentMatches.length === 0) {
       this.onCandidate(null, 0);
       return;
+    }
+
+    const stats = {};
+    for (const m of this.recentMatches) {
+      if (!stats[m.seatId]) stats[m.seatId] = { count: 0, lastTs: 0 };
+      stats[m.seatId].count += 1;
+      stats[m.seatId].lastTs = Math.max(stats[m.seatId].lastTs, m.ts);
+    }
+
+    let bestSeat = null;
+    let bestCount = 0;
+    let bestTs = 0;
+    for (const [seatId, info] of Object.entries(stats)) {
+      if (info.count > bestCount || (info.count === bestCount && info.lastTs > bestTs)) {
+        bestSeat = seatId;
+        bestCount = info.count;
+        bestTs = info.lastTs;
+      }
     }
 
     this.onCandidate(bestSeat, bestCount);
 
     if (bestCount >= required) {
-      this.cooldownUntil = Date.now() + cfg.COOLDOWN_MS;
-      this.resetConsecutive();
-      this.onStatus(`自動確定: ${bestSeat}番`, 'confirmed');
-      this.onConfirm(bestSeat, 'ocr');
-      setTimeout(() => {
-        if (this.isRunning) {
-          this.onStatus('スキャン待機中（向き自由・かざすだけ）', 'ready');
-        }
-      }, cfg.COOLDOWN_MS);
+      this.triggerConfirm(bestSeat);
     }
+  }
+
+  triggerConfirm(seatId) {
+    const cfg = window.APP_CONFIG.OCR;
+    this.cooldownUntil = Date.now() + cfg.COOLDOWN_MS;
+    this.resetConsecutive();
+    this.onStatus(`自動確定: ${seatId}番`, 'confirmed');
+    this.onConfirm(seatId, 'ocr');
+    setTimeout(() => {
+      if (this.isRunning) {
+        this.onStatus('スキャン中（まっすぐ上向きにかざす）', 'ready');
+      }
+    }, cfg.COOLDOWN_MS);
   }
 }
 
