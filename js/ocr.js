@@ -49,6 +49,7 @@ class SeatOcrEngine {
     this.isRunning = false;
     this.isProcessing = false;
     this.timerId = null;
+    this.sessionId = 0;
 
     this.recentMatches = [];
     this.cooldownUntil = 0;
@@ -69,15 +70,17 @@ class SeatOcrEngine {
   async start() {
     if (this.isRunning) return;
     const cfg = window.APP_CONFIG.OCR;
+    const mySession = ++this.sessionId;
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       this.onStatus('カメラ非対応（HTTPSまたはlocalhostで開いてください）', 'error');
       return;
     }
 
+    let acquiredStream = null;
     try {
       this.onStatus('カメラ起動中...', 'loading');
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      acquiredStream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: cfg.CAMERA_FACING_MODE },
           width: { ideal: 1920 },
@@ -86,10 +89,22 @@ class SeatOcrEngine {
         audio: false,
       });
 
+      // 起動待ち中に stop() された場合は取得したストリームを即座に解放する
+      if (mySession !== this.sessionId) {
+        acquiredStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      this.stream = acquiredStream;
       this.videoEl.srcObject = this.stream;
       this.captureVideo.srcObject = this.stream;
       await Promise.allSettled([this.videoEl.play(), this.captureVideo.play()]);
+      if (mySession !== this.sessionId) return;
     } catch (err) {
+      if (acquiredStream) {
+        acquiredStream.getTracks().forEach((t) => t.stop());
+      }
+      if (mySession !== this.sessionId) return;
       console.error('Camera start failed:', err);
       const msg =
         err.name === 'NotAllowedError'
@@ -104,16 +119,18 @@ class SeatOcrEngine {
 
     try {
       await this.ensureWorker(true);
-      if (!this.isRunning) return;
+      if (!this.isRunning || mySession !== this.sessionId) return;
       this.onStatus('スキャン中（まっすぐ上向きにかざす）', 'ready');
       this.scheduleNextTick();
     } catch (err) {
+      if (mySession !== this.sessionId) return;
       console.error('OCR worker init failed:', err);
       this.onStatus('OCRエンジンの読み込みに失敗しました', 'error');
     }
   }
 
   stop() {
+    this.sessionId += 1;
     this.isRunning = false;
     this.isProcessing = false;
     if (this.timerId) {
@@ -225,7 +242,11 @@ class SeatOcrEngine {
       }
       this.blurSkipCount = 0;
 
-      let res = await this.recognizeWithCropPriority(pass1);
+      const frameSession = this.sessionId;
+      const isAborted = () => !this.isRunning || frameSession !== this.sessionId;
+
+      let res = await this.recognizeWithCropPriority(pass1, isAborted);
+      if (isAborted()) return;
       if (res.matchedSeat) {
         this.drawDebugCanvas(pass1.canvas, res.bbox);
         this.handleFrameMatch(res);
@@ -233,13 +254,14 @@ class SeatOcrEngine {
       }
 
       // 2次パス：均一照明・薄印字に強い大津の二値化(otsu)で同一フレームをリトライ
-      if (this.isRunning && pre.ENABLE_DUAL_PASS_OTSU && (pre.BINARIZE_METHOD || 'adaptive') === 'adaptive') {
+      if (!isAborted() && pre.ENABLE_DUAL_PASS_OTSU && (pre.BINARIZE_METHOD || 'adaptive') === 'adaptive') {
         const pass2 = this.preprocessSource(srcVideo, sx, sy, sw, sh, {
           method: 'otsu',
           contrast: (pre.CONTRAST || 1.45) + 0.15,
           checkSharpness: false,
         });
-        res = await this.recognizeWithCropPriority(pass2);
+        res = await this.recognizeWithCropPriority(pass2, isAborted);
+        if (isAborted()) return;
         if (res.matchedSeat) {
           this.drawDebugCanvas(pass2.canvas, res.bbox);
           this.handleFrameMatch(res);
@@ -303,14 +325,14 @@ class SeatOcrEngine {
    * 1. 特大3桁の数字ブロブを自動切り抜きし、単一行モード(PSM 7)で優先認識
    * 2. 取れない場合のみ、ROI全体(PSM 11)でフォールバック認識
    */
-  async recognizeWithCropPriority({ canvas, binary, width, height }) {
+  async recognizeWithCropPriority({ canvas, binary, width, height }, isAborted = null) {
     const cfg = window.APP_CONFIG.OCR;
     const pre = cfg.PREPROCESS;
 
     if (pre.ENABLE_DIGIT_CROP_PSM7 && binary) {
       const candidateBoxes = this.findThreeDigitGroups(binary, width, height);
       for (const box of candidateBoxes.slice(0, 2)) {
-        if (!this.isRunning && this.isProcessing) break;
+        if (isAborted && isAborted()) return { matchedSeat: null, rawText: '', confidence: 0, heightRatio: 0, bbox: null };
         const pad = Math.max(12, Math.round(box.height * 0.32));
         const cx0 = Math.max(0, box.x0 - pad);
         const cy0 = Math.max(0, box.y0 - pad);
