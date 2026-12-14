@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="座席案内" />
+  <link rel="manifest" href="manifest.json" />
+  <title>座席案内マップ</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- iPad（第10世代以降）フロントカメラ位置を自動強調表示するエッジビーコン -->
+  <div id="camera-bezel-beacon" class="camera-bezel-beacon pos-top" aria-hidden="true">
+    <span class="beacon-arrow">▲</span>
+    <span class="beacon-text">フロントカメラ（こちらにかざす）</span>
+    <span class="beacon-arrow">▲</span>
+  </div>
+
+  <div id="app-root">
+    <!-- 全面フロアマップ（iPad画面の100%を活用） -->
+    <section class="map-section" aria-label="店舗フロアマップ">
+      <!-- 確定座席バナー（左上） -->
+      <div id="active-seat-banner" class="active-seat-banner hidden">
+        <span id="active-seat-number" class="active-seat-number">101番</span>
+        <span id="active-seat-source" class="active-seat-source">テンキー</span>
+        <button id="clear-selection-btn" class="banner-close-btn" type="button" aria-label="案内を終了">✕</button>
+      </div>
+
+      <!-- 右上アイコンボタン群（使い方・全画面・設定） -->
+      <div class="map-top-actions">
+        <span id="sync-badge" class="sync-badge hidden" title="この端末のみで仮編集中の状態です">仮編集中</span>
+
+        <button id="help-btn" class="icon-fab" type="button" aria-label="使い方" title="使い方ガイド">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+        </button>
+
+        <button id="fullscreen-btn" class="icon-fab" type="button" aria-label="全画面表示" title="全画面表示">
+          <svg id="icon-fs-enter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+          <svg id="icon-fs-exit" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="4 14 10 14 10 20"></polyline>
+            <polyline points="20 10 14 10 14 4"></polyline>
+            <line x1="14" y1="10" x2="21" y2="3"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+        </button>
+
+        <button id="mode-toggle-btn" class="icon-fab" type="button" aria-label="設定" title="設定・座席管理">
+          <svg id="icon-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <svg id="icon-settings-close" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- マップ本体 -->
+      <div id="map-viewport" class="map-viewport">
+        <div id="map-stage" class="map-stage">
+          <svg id="floor-map-svg" class="floor-map-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          <svg id="guide-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="markers-layer" class="markers-layer"></div>
+        </div>
+      </div>
+
+      <!-- 待機時の操作ガイドバー（座席選択中・設定中は自動で非表示） -->
+      <div id="idle-hint-pill" class="idle-hint-pill" aria-live="polite">
+        <span class="hint-dot"></span>
+        <span>レシートをカメラにかざすか、右の<strong>「テンキー」</strong>で座席番号を入力してください</span>
+      </div>
+
+      <!-- 右下ズームコントロール -->
+      <div class="map-controls">
+        <button id="zoom-out-btn" class="map-ctrl-btn" type="button" aria-label="縮小" title="マップを縮小">－</button>
+        <button id="zoom-in-btn" class="map-ctrl-btn" type="button" aria-label="拡大" title="マップを拡大">＋</button>
+        <button id="zoom-reset-btn" class="map-ctrl-btn" type="button" title="全体表示に戻す">全体</button>
+      </div>
+    </section>
+
+    <!-- 右端：引き出しタブ（テンキーとカメラを独立して開閉） -->
+    <div id="drawer-tabs" class="drawer-tabs">
+      <button id="tab-numpad" class="drawer-tab" type="button" aria-label="テンキーを開く" title="座席番号を手入力">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="4" y="3" width="16" height="18" rx="2"></rect>
+          <line x1="8" y1="7" x2="8.01" y2="7"></line>
+          <line x1="12" y1="7" x2="12.01" y2="7"></line>
+          <line x1="16" y1="7" x2="16.01" y2="7"></line>
+          <line x1="8" y1="11" x2="8.01" y2="11"></line>
+          <line x1="12" y1="11" x2="12.01" y2="11"></line>
+          <line x1="16" y1="11" x2="16.01" y2="11"></line>
+          <line x1="8" y1="15" x2="8.01" y2="15"></line>
+          <line x1="12" y1="15" x2="12.01" y2="15"></line>
+          <line x1="16" y1="15" x2="16.01" y2="15"></line>
+        </svg>
+        <span>テンキー</span>
+      </button>
+
+      <button id="tab-camera" class="drawer-tab" type="button" aria-label="カメラを開く" title="カメラ映像・読取状態を確認">
+        <span id="camera-live-dot" class="live-dot" data-status="idle"></span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+          <circle cx="12" cy="13" r="4"></circle>
+        </svg>
+        <span>カメラ</span>
+      </button>
+    </div>
+
+    <!-- 引き出し1：テンキーオーバーレイ -->
+    <aside id="drawer-numpad" class="overlay-drawer drawer-numpad" aria-label="テンキー入力">
+      <div class="drawer-head">
+        <div>
+          <span class="drawer-title">座席番号を手入力</span>
+          <p class="drawer-subtitle">3桁目をタップすると自動で案内が始まります</p>
+        </div>
+        <button class="drawer-close-btn" data-close-drawer type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="digit-display-row" aria-label="入力中の座席番号">
+        <div id="digit-slot-0" class="digit-slot current"></div>
+        <div id="digit-slot-1" class="digit-slot"></div>
+        <div id="digit-slot-2" class="digit-slot"></div>
+      </div>
+      <div id="input-hint" class="input-hint">1桁目は「1」または「2」をタップ</div>
+
+      <div class="numpad-grid">
+        <button class="numpad-btn" type="button" data-digit="1">1</button>
+        <button class="numpad-btn" type="button" data-digit="2">2</button>
+        <button class="numpad-btn" type="button" data-digit="3">3</button>
+
+        <button class="numpad-btn" type="button" data-digit="4">4</button>
+        <button class="numpad-btn" type="button" data-digit="5">5</button>
+        <button class="numpad-btn" type="button" data-digit="6">6</button>
+
+        <button class="numpad-btn" type="button" data-digit="7">7</button>
+        <button class="numpad-btn" type="button" data-digit="8">8</button>
+        <button class="numpad-btn" type="button" data-digit="9">9</button>
+
+        <button id="numpad-clear" class="numpad-btn btn-clear" type="button">クリア</button>
+        <button class="numpad-btn" type="button" data-digit="0">0</button>
+        <button id="numpad-backspace" class="numpad-btn btn-back" type="button" aria-label="1文字削除">⌫</button>
+      </div>
+    </aside>
+
+    <!-- 引き出し2：カメラオーバーレイ（※閉じていても裏でOCR継続） -->
+    <aside id="drawer-camera" class="overlay-drawer drawer-camera" aria-label="カメラプレビュー">
+      <div class="drawer-head">
+        <div>
+          <span class="drawer-title">カメラ自動認識</span>
+          <p class="drawer-subtitle">レシートの大きな席番をかざしてください</p>
+        </div>
+        <button class="drawer-close-btn" data-close-drawer type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <!-- デバッグ・カメラ操作バー（デフォルト非表示、「設定」から表示切替可能） -->
+      <div id="camera-debug-bar" class="camera-debug-bar hidden">
+        <label class="mini-btn" title="保存済みのレシート画像で認識テストを行います">
+          画像テスト
+          <input id="test-order-input" type="file" accept="image/*" hidden />
+        </label>
+        <button id="debug-toggle-btn" class="mini-btn" type="button" title="OCRが見ている白黒画像を表示します">二値化表示</button>
+        <button id="camera-toggle-btn" class="mini-btn is-active" type="button" title="カメラの起動・停止を切り替えます">カメラOFF</button>
+      </div>
+
+      <div class="camera-preview-wrap">
+        <video id="camera-video" playsinline autoplay muted></video>
+        <div id="roi-box" class="roi-corners" aria-hidden="true">
+          <span class="corner tl"></span>
+          <span class="corner tr"></span>
+          <span class="corner bl"></span>
+          <span class="corner br"></span>
+        </div>
+        <div id="ocr-candidate-badge" class="ocr-candidate-badge hidden"></div>
+        <div id="ocr-status-badge" class="ocr-status-overlay" data-status="idle">初期化中...</div>
+      </div>
+
+      <p class="camera-note">
+        ・上下左右どの向きでかざしても自動で読み取ります。<br />
+        ・この画面を閉じたままでも裏で読み取りを続けます。
+      </p>
+
+      <div id="debug-canvas-wrap" class="debug-canvas-wrap hidden">
+        <div class="debug-label">OCR前処理プレビュー（緑枠＝認識した座席番号）</div>
+        <canvas id="ocr-debug-canvas"></canvas>
+      </div>
+    </aside>
+
+    <!-- 引き出し3：設定パネル -->
+    <aside id="drawer-setup" class="overlay-drawer drawer-setup" aria-label="設定と座席管理">
+      <div class="drawer-head">
+        <div>
+          <span class="drawer-title">設定・管理</span>
+          <p class="drawer-subtitle">端末の動作設定や座席配置の調整を行います</p>
+        </div>
+        <button class="drawer-close-btn" data-close-drawer type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <div class="setup-scroll">
+        <div class="setup-card">
+          <h2>動作・表示設定</h2>
+
+          <label class="toggle-item">
+            <div class="toggle-text">
+              <span class="toggle-title">番号確定時に確認音（ピッ）を鳴らす</span>
+              <span class="item-desc">カメラ認識やテンキーで座席が決まった瞬間に短い音を鳴らします。</span>
+            </div>
+            <input id="toggle-sound-confirm" type="checkbox" />
+          </label>
+
+          <label class="toggle-item">
+            <div class="toggle-text">
+              <span class="toggle-title">画面スリープ防止（Wake Lock）</span>
+              <span class="item-desc">操作しない時間が続いてもiPadの画面が自動で消えないようにします。</span>
+            </div>
+            <input id="toggle-wake-lock" type="checkbox" />
+          </label>
+
+          <label class="toggle-item">
+            <div class="toggle-text">
+              <span class="toggle-title">フロントカメラ位置を自動強調表示</span>
+              <span class="item-desc">iPad（第10世代以降）の向きに合わせて、カメラがある辺に案内バーを表示します。</span>
+            </div>
+            <input id="toggle-camera-beacon" type="checkbox" />
+          </label>
+
+          <label class="toggle-item">
+            <div class="toggle-text">
+              <span class="toggle-title">開発・調整用ボタンを表示</span>
+              <span class="item-desc">カメラ画面に「画像テスト」「二値化表示」「カメラON/OFF」を出します（通常はOFF）。</span>
+            </div>
+            <input id="toggle-debug-controls" type="checkbox" />
+          </label>
+        </div>
+
+        <div class="setup-card">
+          <h2>座席マップ編集（管理者向け）</h2>
+          <p class="setup-help">
+            下のモードを選び、<strong>フロアマップ上の位置をタップ</strong>すると座席ピンの追加・移動や現在地の変更ができます。既存のピンをタップすると番号変更・削除ができます。
+          </p>
+          <div class="setup-tool-row">
+            <button id="tool-seat-btn" class="tool-btn is-active" type="button">座席ピン追加・編集</button>
+            <button id="tool-counter-btn" class="tool-btn" type="button">現在地（カウンター）</button>
+          </div>
+          <div class="setup-stats">
+            <span>登録済み: <strong id="seat-count-label">0 席</strong></span>
+            <span>データ版: <strong id="layout-version-label">-</strong></span>
+          </div>
+        </div>
+
+        <div class="setup-card">
+          <h2>全iPad同期・データ出力</h2>
+          <p class="setup-help">
+            編集した内容はまずこの端末だけに仮保存されます。書き出した <code>layout.json</code> で公開フォルダの <code>data/layout.json</code> を上書きすると、全iPadに自動で同じ座席表が反映されます。
+          </p>
+          <div class="setup-actions-grid">
+            <button id="copy-json-btn" class="action-btn primary" type="button" title="編集後のJSONをクリップボードにコピー">JSONをコピー</button>
+            <button id="download-json-btn" class="action-btn primary" type="button" title="layout.jsonファイルとして保存">JSONをダウンロード</button>
+            <label class="action-btn file-btn-label" title="手元のlayout.jsonを読み込んでプレビュー">
+              JSONを読込
+              <input id="import-json-input" type="file" accept="application/json,.json" hidden />
+            </label>
+            <button id="sync-remote-btn" class="action-btn" type="button" title="仮編集を破棄して公開中の最新マップに戻す">公開データに戻す</button>
+          </div>
+        </div>
+
+        <div class="setup-card seat-list-card">
+          <h2>登録済み座席一覧</h2>
+          <ul id="registered-seat-list" class="registered-seat-list"></ul>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 使い方ガイドモーダル -->
+  <div id="help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+    <div class="modal-card help-modal-card">
+      <div class="modal-head">
+        <h3 id="help-modal-title">座席案内マップの使い方</h3>
+        <button id="close-help-modal" class="drawer-close-btn" type="button" aria-label="閉じる">✕</button>
+      </div>
+
+      <ol class="help-steps">
+        <li>
+          <strong>レシートをカメラにかざす（自動認識）</strong>
+          <p>画面の黄色い「フロントカメラ」バーの方向にレシートの大きな座席番号（TABLE）をかざすだけで、自動で番号を読み取ります。上下左右どの向きでも認識し、カメラ画面を閉じたままでも使えます。</p>
+        </li>
+        <li>
+          <strong>手入力したいときは右端の「テンキー」</strong>
+          <p>読み取りにくい場合は右の「テンキー」タブを開き、3桁の番号（100〜299）をタップしてください。3桁目を押した瞬間に自動で案内が始まります。</p>
+        </li>
+        <li>
+          <strong>座席の確認とリセット</strong>
+          <p>番号が確定すると該当の座席が赤く点滅し、現在地（カウンター）からの案内線とともに自動で拡大されます。案内を終わるときは左上の「✕」または右下の「全体」を押してください。</p>
+        </li>
+        <li>
+          <strong>画面を広く使うコツ（全画面）</strong>
+          <p>右上の全画面アイコンを押すか、Safariの共有メニュー（□↑）から「ホーム画面に追加」をして開くと、アドレスバーのない完全全画面で使えます。</p>
+        </li>
+      </ol>
+
+      <button id="close-help-modal-btn" class="action-btn primary full" type="button">閉じる</button>
+    </div>
+  </div>
+
+  <!-- Safari PWA 全画面案内モーダル -->
+  <div id="fullscreen-help-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <h3>iPadで完全全画面にする方法</h3>
+      <p>
+        iPadOSのSafariでアドレスバーを完全に消して使うには、Safari右上の<strong>共有ボタン（□↑）</strong>から
+        <strong>「ホーム画面に追加」</strong>を選び、ホーム画面のアイコンから開いてください。
+      </p>
+      <button id="close-fullscreen-modal" class="action-btn primary full" type="button">閉じる</button>
+    </div>
+  </div>
+
+  <!-- トースト通知 -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <!-- Tesseract.js v5 (CDN) -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/layout-fallback.js"></script>
+  <script src="js/map-renderer.js"></script>
+  <script src="js/ocr.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "座席案内マップ",
+  "short_name": "座席案内",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#f5f5f2",
+  "theme_color": "#ffbc0d"
+}
