@@ -48,34 +48,36 @@ window.APP_CONFIG = {
   },
 
   // =========================================================================
-  // 4. オーダー表 OCR 認識精度調整パラメータ（実物サーマルレシート最適化）
+  // 4. オーダー表 OCR 認識精度調整パラメータ（オンデマンド本気スキャン仕様）
   // =========================================================================
   OCR: {
-    AUTO_START_CAMERA: true,
+    // 省電力・発熱対策のため起動時はOFFにし、「カメラ」を開いたときだけ自動起動します
+    AUTO_START_CAMERA: false,
+    // アプリ起動直後にカメラはOFFのまま OCR エンジンだけ裏で事前準備しておく（起動待ちゼロ化）
+    WARMUP_WORKER_ON_IDLE: true,
+
     CAMERA_FACING_MODE: 'user',
     MIRROR_PREVIEW: true,
 
-    // 多方向スキャン角度（度）
-    // [0, 180, 90, 270] = 上下左右すべて対応
-    SCAN_ANGLES: [0, 180, 90, 270],
+    // オンデマンド稼働のため高頻度（180ms）で解析を実行
+    INTERVAL_MS: 180,
 
-    // OCR 解析を実行する間隔（ミリ秒）
-    INTERVAL_MS: 450,
-
-    // 自動確定に必要な一致回数（直近 VOTE_WINDOW_FRAMES フレーム中でこの回数一致したら確定）
+    // 自動確定に必要な一致回数と有効時間（ミリ秒）
     REQUIRED_CONSECUTIVE_FRAMES: 2,
-    VOTE_WINDOW_FRAMES: 4,
+    VOTE_WINDOW_MS: 3500,
+
+    // 大きく鮮明に読めた場合（信頼度・文字サイズともに十分）は1回で即確定するしきい値
+    HIGH_CONFIDENCE_INSTANT_CONFIRM: 78,
+    INSTANT_CONFIRM_MIN_HEIGHT_RATIO: 0.075,
 
     // 一度自動確定したあとのクールダウン時間（ミリ秒）
     COOLDOWN_MS: 2500,
 
     // 単語単位の信頼度（confidence）の最低しきい値（0〜100）
-    // ※ページ全体ではなく「座席番号の単語単体」の信頼度で判定します
-    MIN_CONFIDENCE: 45,
+    MIN_CONFIDENCE: 38,
 
     // 座席番号として採用する最小文字高さ（解析画像の短辺に対する比率）
-    // ORDER番号(7141)や日付(2026/12/14)などの小さい数字を除外し、特大の TABLE 番号だけを狙います
-    MIN_DIGIT_HEIGHT_RATIO: 0.055,
+    MIN_DIGIT_HEIGHT_RATIO: 0.05,
 
     // カメラ映像から切り抜く領域（0.0〜1.0）
     ROI: {
@@ -85,13 +87,16 @@ window.APP_CONFIG = {
       height: 0.76,
     },
 
-    // 画像前処理パラメータ（実物サーマルレシート・影・縦スジ対策）
+    // 画像前処理パラメータ（本気スキャンモード）
     PREPROCESS: {
-      // 解析用の最大辺ピクセル数
-      MAX_SIDE_PX: 720,
+      // 高解像度解析（オンデマンド動作のため 960px まで引き上げ）
+      MAX_SIDE_PX: 960,
 
       // コントラスト強調係数（1.0 = 変化なし）
-      CONTRAST: 1.4,
+      CONTRAST: 1.45,
+
+      // ピンボケ・手ブレフレームの自動スキップ（エッジ強度がこの値未満ならスキップ、0で無効）
+      MIN_SHARPNESS_SCORE: 14,
 
       // モアレ・感熱ドット文字の途切れを埋めるための軽い平滑化
       SMOOTH_BEFORE_BINARIZE: true,
@@ -99,14 +104,17 @@ window.APP_CONFIG = {
       // 二値化を行うか
       BINARIZE: true,
 
-      // 二値化方式:
-      // 'adaptive' = 局所適応的二値化（斜めの影・照明ムラに非常に強い・推奨）
-      // 'otsu'     = 大津の二値化（背景が均一な場合向け）
-      // 'fixed'    = 固定しきい値
+      // 1次二値化方式 ('adaptive' = 影・照明ムラに強い)
       BINARIZE_METHOD: 'adaptive',
 
-      // adaptive 時の局所ウィンドウ半径（太字の座席番号が中抜けしないよう大きめの 28 を推奨）
-      ADAPTIVE_RADIUS: 28,
+      // 1回目で見つからない場合、大津の二値化('otsu')で同フレームを2段階リトライするか
+      ENABLE_DUAL_PASS_OTSU: true,
+
+      // 特大3桁の数字ブロックを自動切り抜きして単一行モード(PSM 7)で優先認識するか
+      ENABLE_DIGIT_CROP_PSM7: true,
+
+      // adaptive 時の局所ウィンドウ半径（太字の座席番号が中抜けしないよう大きめ）
+      ADAPTIVE_RADIUS: 34,
       ADAPTIVE_OFFSET: 14,
 
       // サーマル拡大文字特有の「縦方向の細かい白スジ」を埋める横方向ギャップ補完

@@ -12,10 +12,15 @@
   <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
-  <!-- iPad（第10世代以降）フロントカメラ位置を自動強調表示するエッジビーコン -->
+  <!-- iPad（第10世代以降）フロントカメラ位置＆正しいかざし向きガイド -->
   <div id="camera-bezel-beacon" class="camera-bezel-beacon pos-top" aria-hidden="true">
     <span class="beacon-arrow">▲</span>
-    <span class="beacon-text">フロントカメラ（こちらにかざす）</span>
+    <span class="beacon-label">フロントカメラ</span>
+    <span class="beacon-receipt" title="文字をこの向き（まっすぐ上向き）でかざす">
+      <span class="beacon-receipt-top">TABLE</span>
+      <strong class="beacon-receipt-num">123</strong>
+    </span>
+    <span class="beacon-text">この向きでまっすぐかざす</span>
     <span class="beacon-arrow">▲</span>
   </div>
 
@@ -80,7 +85,7 @@
       <!-- 待機時の操作ガイドバー（座席選択中・設定中は自動で非表示） -->
       <div id="idle-hint-pill" class="idle-hint-pill" aria-live="polite">
         <span class="hint-dot"></span>
-        <span>レシートをカメラにかざすか、右の<strong>「テンキー」</strong>で座席番号を入力してください</span>
+        <span>右の<strong>「カメラ」</strong>でレシートを読み取るか、<strong>「テンキー」</strong>で座席番号を入力してください</span>
       </div>
 
       <!-- 右下ズームコントロール -->
@@ -160,7 +165,7 @@
       <div class="drawer-head">
         <div>
           <span class="drawer-title">カメラ自動認識</span>
-          <p class="drawer-subtitle">レシートの大きな席番をかざしてください</p>
+          <p class="drawer-subtitle">文字をまっすぐ上向きにしてかざしてください</p>
         </div>
         <button class="drawer-close-btn" data-close-drawer type="button" aria-label="閉じる">✕</button>
       </div>
@@ -182,14 +187,15 @@
           <span class="corner tr"></span>
           <span class="corner bl"></span>
           <span class="corner br"></span>
+          <span class="roi-top-guide">▲ 上（TABLE）</span>
         </div>
         <div id="ocr-candidate-badge" class="ocr-candidate-badge hidden"></div>
         <div id="ocr-status-badge" class="ocr-status-overlay" data-status="idle">初期化中...</div>
       </div>
 
       <p class="camera-note">
-        ・上下左右どの向きでかざしても自動で読み取ります。<br />
-        ・この画面を閉じたままでも裏で読み取りを続けます。
+        ・レシートの文字が横向きや逆さにならないよう、<strong>画面と同じ向き（まっすぐ上向き）</strong>でかざしてください。<br />
+        ・読み取りが完了するかこの画面を閉じると、自動でカメラを停止します。
       </p>
 
       <div id="debug-canvas-wrap" class="debug-canvas-wrap hidden">
@@ -230,8 +236,8 @@
 
           <label class="toggle-item">
             <div class="toggle-text">
-              <span class="toggle-title">フロントカメラ位置を自動強調表示</span>
-              <span class="item-desc">iPad（第10世代以降）の向きに合わせて、カメラがある辺に案内バーを表示します。</span>
+              <span class="toggle-title">カメラ起動中の位置・向きガイドを表示</span>
+              <span class="item-desc">カメラを開いている間、iPad（第10世代以降）の向きに合わせてカメラ位置とかざす向きを案内表示します。</span>
             </div>
             <input id="toggle-camera-beacon" type="checkbox" />
           </label>
@@ -294,8 +300,8 @@
 
       <ol class="help-steps">
         <li>
-          <strong>レシートをカメラにかざす（自動認識）</strong>
-          <p>画面の黄色い「フロントカメラ」バーの方向にレシートの大きな座席番号（TABLE）をかざすだけで、自動で番号を読み取ります。上下左右どの向きでも認識し、カメラ画面を閉じたままでも使えます。</p>
+          <strong>右端の「カメラ」を押してレシートをかざす（自動認識）</strong>
+          <p>「カメラ」タブを開くとカメラが起動します。画面端の黄色い「フロントカメラ」ガイドの方向へ、レシートの大きな座席番号（TABLE）を<strong>画面と同じ向き（まっすぐ上向き）</strong>にしてかざしてください。読み取り完了後や画面を閉じると自動でカメラがOFFになります。</p>
         </li>
         <li>
           <strong>手入力したいときは右端の「テンキー」</strong>

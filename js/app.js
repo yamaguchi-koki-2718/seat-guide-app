@@ -26,8 +26,11 @@
     autoResetTimer: null,
 
     transform: { scale: 1, tx: 0, ty: 0 },
+    activePointers: new Map(),
     isDragging: false,
+    isPinching: false,
     dragStart: { x: 0, y: 0, tx: 0, ty: 0 },
+    pinchStart: null,
     hasMovedDuringDrag: false,
   };
 
@@ -159,10 +162,22 @@
       ocrEngine.start();
     } else {
       updateOcrStatus('カメラ停止中', 'idle');
+      syncCameraToggleButton(false);
+      if (window.APP_CONFIG.OCR.WARMUP_WORKER_ON_IDLE) {
+        setTimeout(() => ocrEngine.warmup(), 600);
+      }
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'hidden') {
+        if (ocrEngine && ocrEngine.isRunning) {
+          ocrEngine.stop();
+          syncCameraToggleButton(false);
+        }
+        if (state.openDrawer === 'camera') {
+          setOpenDrawer(null);
+        }
+      } else if (document.visibilityState === 'visible') {
         if (!state.isLocalDraft) {
           loadLatestLayout(false);
         }
@@ -260,6 +275,12 @@
   // =========================================================================
   // 引き出し開閉管理（テンキー / カメラ / 設定）
   // =========================================================================
+  function syncCameraToggleButton(running) {
+    if (!els.cameraToggleBtn) return;
+    els.cameraToggleBtn.textContent = running ? 'カメラOFF' : 'カメラON';
+    els.cameraToggleBtn.classList.toggle('is-active', running);
+  }
+
   function setOpenDrawer(name) {
     const next = state.openDrawer === name ? null : name;
     state.openDrawer = next;
@@ -278,10 +299,22 @@
     els.iconSettings.classList.toggle('hidden', isSetup);
     els.iconSettingsClose.classList.toggle('hidden', !isSetup);
 
+    // バッテリー・発熱対策：カメラ引き出しを開いている間だけカメラをONにする
+    if (ocrEngine) {
+      if (next === 'camera') {
+        ocrEngine.start();
+        syncCameraToggleButton(true);
+      } else if (ocrEngine.isRunning) {
+        ocrEngine.stop();
+        syncCameraToggleButton(false);
+      }
+    }
+
     if (isSetup) {
       clearActiveSeat();
       resetMapTransform(true);
     }
+    updateAutoCameraBeacon();
     updateIdleHintVisibility();
     renderMarkersAndGuide();
     renderSetupList();
@@ -377,10 +410,14 @@
       e.target.value = '';
     });
 
-    // マップ操作
+    // マップ操作（ドラッグ・2本指ピンチイン／アウト）
     els.mapViewport.addEventListener('pointerdown', onMapPointerDown);
     window.addEventListener('pointermove', onMapPointerMove);
     window.addEventListener('pointerup', onMapPointerUp);
+    window.addEventListener('pointercancel', onMapPointerUp);
+    // iPad Safariのページ全体ピンチズームを抑止
+    els.mapViewport.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+    els.mapViewport.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
     els.mapViewport.addEventListener(
       'wheel',
       (e) => {
@@ -520,7 +557,7 @@
   }
 
   function updateAutoCameraBeacon() {
-    if (!state.showCameraBeacon) {
+    if (!state.showCameraBeacon || state.openDrawer !== 'camera') {
       applyCameraBezelPosition('none');
       return;
     }
@@ -530,20 +567,25 @@
   function applyCameraBezelPosition(pos) {
     els.cameraBezelBeacon.className = `camera-bezel-beacon pos-${pos}`;
     const arrows = els.cameraBezelBeacon.querySelectorAll('.beacon-arrow');
+    const labelEl = els.cameraBezelBeacon.querySelector('.beacon-label');
     const textEl = els.cameraBezelBeacon.querySelector('.beacon-text');
 
     if (pos === 'top') {
       arrows.forEach((a) => (a.textContent = '▲'));
-      textEl.textContent = 'フロントカメラ（こちらにかざす）';
+      if (labelEl) labelEl.textContent = 'フロントカメラ';
+      if (textEl) textEl.textContent = 'この向きでまっすぐかざす';
     } else if (pos === 'bottom') {
       arrows.forEach((a) => (a.textContent = '▼'));
-      textEl.textContent = 'フロントカメラ（こちらにかざす）';
+      if (labelEl) labelEl.textContent = 'フロントカメラ';
+      if (textEl) textEl.textContent = 'この向きでまっすぐかざす';
     } else if (pos === 'left') {
       arrows.forEach((a) => (a.textContent = '◀'));
-      textEl.textContent = 'カメラ';
+      if (labelEl) labelEl.textContent = 'カメラ';
+      if (textEl) textEl.textContent = '';
     } else if (pos === 'right') {
       arrows.forEach((a) => (a.textContent = '▶'));
-      textEl.textContent = 'カメラ';
+      if (labelEl) labelEl.textContent = 'カメラ';
+      if (textEl) textEl.textContent = '';
     }
   }
 
@@ -646,7 +688,11 @@
       playConfirmBeep();
     }
 
-    // 確定完了で引き出しを自動収納してマップを全面表示
+    // スキャン完了（または確定）時にカメラを即停止し、引き出しを閉じてマップを全面表示
+    if (ocrEngine && ocrEngine.isRunning) {
+      ocrEngine.stop();
+      syncCameraToggleButton(false);
+    }
     if (window.APP_CONFIG.UI.AUTO_CLOSE_DRAWER_ON_CONFIRM && state.openDrawer !== 'setup') {
       closeAllDrawers();
     }
@@ -851,17 +897,91 @@
   }
 
   // =========================================================================
-  // マップドラッグ & 設定モードクリック
+  // マップ操作（1本指ドラッグ・2本指ピンチイン／アウト・設定モードクリック）
   // =========================================================================
+  function getPinchMetrics() {
+    const pts = Array.from(state.activePointers.values());
+    const p1 = pts[0];
+    const p2 = pts[1];
+    return {
+      dist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+      cx: (p1.x + p2.x) / 2,
+      cy: (p1.y + p2.y) / 2,
+    };
+  }
+
+  function beginPinch() {
+    const { dist, cx, cy } = getPinchMetrics();
+    state.isPinching = true;
+    state.isDragging = false;
+    state.hasMovedDuringDrag = true;
+    state.pinchStart = {
+      dist: Math.max(10, dist),
+      cx,
+      cy,
+      transform: { ...state.transform },
+    };
+  }
+
   function onMapPointerDown(e) {
-    if (e.target.closest('.map-pin') || e.target.closest('.map-controls') || e.target.closest('.map-top-actions')) return;
-    state.isDragging = true;
-    state.hasMovedDuringDrag = false;
-    state.dragStart = { x: e.clientX, y: e.clientY, tx: state.transform.tx, ty: state.transform.ty };
+    if (
+      e.target.closest('.map-pin') ||
+      e.target.closest('.map-controls') ||
+      e.target.closest('.map-top-actions') ||
+      e.target.closest('.active-seat-banner')
+    ) {
+      return;
+    }
+
+    state.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (state.activePointers.size === 1) {
+      state.isDragging = true;
+      state.isPinching = false;
+      state.hasMovedDuringDrag = false;
+      state.dragStart = {
+        x: e.clientX,
+        y: e.clientY,
+        tx: state.transform.tx,
+        ty: state.transform.ty,
+      };
+    } else if (state.activePointers.size === 2) {
+      beginPinch();
+    }
   }
 
   function onMapPointerMove(e) {
-    if (!state.isDragging) return;
+    if (!state.activePointers.has(e.pointerId)) return;
+    state.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (state.isPinching && state.activePointers.size >= 2 && state.pinchStart) {
+      const { dist, cx, cy } = getPinchMetrics();
+      const { MIN_SCALE, MAX_SCALE } = window.APP_CONFIG.MAP_ZOOM;
+      const base = state.pinchStart.transform;
+      const nextScale = Math.min(
+        MAX_SCALE,
+        Math.max(MIN_SCALE, base.scale * (dist / state.pinchStart.dist))
+      );
+      const ratio = nextScale / base.scale;
+
+      const vpRect = els.mapViewport.getBoundingClientRect();
+      const vpCenterX = vpRect.left + vpRect.width / 2;
+      const vpCenterY = vpRect.top + vpRect.height / 2;
+      const rx0 = state.pinchStart.cx - vpCenterX;
+      const ry0 = state.pinchStart.cy - vpCenterY;
+      const rx1 = cx - vpCenterX;
+      const ry1 = cy - vpCenterY;
+
+      state.transform = clampTransform({
+        scale: nextScale,
+        tx: rx1 - (rx0 - base.tx) * ratio,
+        ty: ry1 - (ry0 - base.ty) * ratio,
+      });
+      applyTransform(false);
+      return;
+    }
+
+    if (!state.isDragging || state.activePointers.size !== 1) return;
     const dx = e.clientX - state.dragStart.x;
     const dy = e.clientY - state.dragStart.y;
     if (Math.hypot(dx, dy) > 5) state.hasMovedDuringDrag = true;
@@ -876,14 +996,41 @@
   }
 
   function onMapPointerUp(e) {
-    if (!state.isDragging) return;
-    state.isDragging = false;
+    if (!state.activePointers.has(e.pointerId)) return;
+    state.activePointers.delete(e.pointerId);
 
-    if (state.openDrawer === 'setup' && !state.hasMovedDuringDrag) {
-      handleSetupMapClick(e);
-    } else if (!state.hasMovedDuringDrag && (state.openDrawer === 'numpad' || state.openDrawer === 'camera')) {
-      // マップの空き部分をタップしたら引き出しを閉じる
-      closeAllDrawers();
+    if (state.activePointers.size >= 2) {
+      beginPinch();
+      return;
+    }
+
+    if (state.activePointers.size === 1) {
+      const remaining = Array.from(state.activePointers.values())[0];
+      state.isPinching = false;
+      state.pinchStart = null;
+      state.isDragging = true;
+      state.hasMovedDuringDrag = true;
+      state.dragStart = {
+        x: remaining.x,
+        y: remaining.y,
+        tx: state.transform.tx,
+        ty: state.transform.ty,
+      };
+      return;
+    }
+
+    const wasTap = !state.hasMovedDuringDrag && e.type === 'pointerup';
+    state.isDragging = false;
+    state.isPinching = false;
+    state.pinchStart = null;
+
+    if (wasTap) {
+      if (state.openDrawer === 'setup') {
+        handleSetupMapClick(e);
+      } else if (state.openDrawer === 'numpad' || state.openDrawer === 'camera') {
+        // マップの空き部分をタップしたら引き出しを閉じる
+        closeAllDrawers();
+      }
     }
   }
 
