@@ -334,6 +334,12 @@
       }
     }
 
+    // テンキーを開いたときは常に前回の入力履歴をリセットしてまっさらな状態にする
+    if (next === 'numpad') {
+      state.inputBuffer = '';
+      updateNumpadUI();
+    }
+
     if (isSetup) {
       clearActiveSeat();
       resetMapTransform(true);
