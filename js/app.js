@@ -219,11 +219,7 @@
     window.addEventListener('resize', () => {
       updateAutoCameraBeacon();
       syncMapStageSize();
-      if (state.activeSeat) {
-        focusOnSeat(state.activeSeat, false);
-      } else {
-        resetMapTransform(false);
-      }
+      resetMapTransform(false);
     });
   }
 
@@ -751,7 +747,6 @@
 
     updateIdleHintVisibility();
     renderMarkersAndGuide();
-    focusOnSeat(seatId, true);
 
     const autoResetSec = window.APP_CONFIG.MAP_ZOOM.AUTO_RESET_SECONDS;
     if (state.autoResetTimer) clearTimeout(state.autoResetTimer);
