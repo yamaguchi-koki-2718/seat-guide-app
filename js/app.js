@@ -8,6 +8,18 @@
 
 (() => {
   const DRAFT_STORAGE_KEY = 'seat_guide_layout_draft_v3';
+  const UI_PREFS_STORAGE_KEY = 'seat_guide_ui_prefs_v1';
+
+  function readUiPrefs() {
+    try {
+      const raw = localStorage.getItem(UI_PREFS_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  const savedPrefs = readUiPrefs();
 
   const state = {
     openDrawer: null, // null | 'numpad' | 'camera' | 'setup'
@@ -16,10 +28,22 @@
     seats: {},
     isLocalDraft: false,
 
-    showDebugControls: Boolean(window.APP_CONFIG.UI.SHOW_DEBUG_CONTROLS_BY_DEFAULT),
-    enableSound: Boolean(window.APP_CONFIG.UI.ENABLE_SOUND_ON_CONFIRM),
-    enableWakeLock: Boolean(window.APP_CONFIG.UI.ENABLE_WAKE_LOCK),
-    showCameraBeacon: window.APP_CONFIG.UI.SHOW_CAMERA_BEZEL_BEACON !== false,
+    showDebugControls:
+      typeof savedPrefs.showDebugControls === 'boolean'
+        ? savedPrefs.showDebugControls
+        : Boolean(window.APP_CONFIG.UI.SHOW_DEBUG_CONTROLS_BY_DEFAULT),
+    enableSound:
+      typeof savedPrefs.enableSound === 'boolean'
+        ? savedPrefs.enableSound
+        : Boolean(window.APP_CONFIG.UI.ENABLE_SOUND_ON_CONFIRM),
+    enableWakeLock:
+      typeof savedPrefs.enableWakeLock === 'boolean'
+        ? savedPrefs.enableWakeLock
+        : Boolean(window.APP_CONFIG.UI.ENABLE_WAKE_LOCK),
+    showCameraBeacon:
+      typeof savedPrefs.showCameraBeacon === 'boolean'
+        ? savedPrefs.showCameraBeacon
+        : window.APP_CONFIG.UI.SHOW_CAMERA_BEZEL_BEACON !== false,
 
     inputBuffer: '',
     activeSeat: null,
@@ -427,19 +451,38 @@
       { passive: false }
     );
 
-    // 設定パネル
+    // 設定パネル（端末ごとの設定を localStorage に永続化）
+    const saveUiPrefs = () => {
+      try {
+        localStorage.setItem(
+          UI_PREFS_STORAGE_KEY,
+          JSON.stringify({
+            showDebugControls: state.showDebugControls,
+            enableSound: state.enableSound,
+            enableWakeLock: state.enableWakeLock,
+            showCameraBeacon: state.showCameraBeacon,
+          })
+        );
+      } catch (e) {
+        console.warn('UI prefs save failed:', e);
+      }
+    };
+
     els.toggleDebugControls.addEventListener('change', () => {
       state.showDebugControls = els.toggleDebugControls.checked;
+      saveUiPrefs();
       applyDebugControlsVisibility();
     });
 
     els.toggleSoundConfirm.addEventListener('change', () => {
       state.enableSound = els.toggleSoundConfirm.checked;
+      saveUiPrefs();
       if (state.enableSound) unlockAudioContext();
     });
 
     els.toggleWakeLock.addEventListener('change', () => {
       state.enableWakeLock = els.toggleWakeLock.checked;
+      saveUiPrefs();
       if (state.enableWakeLock) {
         requestWakeLock();
       } else {
@@ -449,6 +492,7 @@
 
     els.toggleCameraBeacon.addEventListener('change', () => {
       state.showCameraBeacon = els.toggleCameraBeacon.checked;
+      saveUiPrefs();
       updateAutoCameraBeacon();
     });
 
@@ -596,12 +640,14 @@
   }
 
   // =========================================================================
-  // テンキー入力（1桁目は1・2のみ、3桁目で即確定）
+  // テンキー入力（1桁目・確定済み状態は1・2のみ、3桁目で即確定）
   // =========================================================================
   function handleDigitInput(digit) {
     if (state.openDrawer === 'setup') return;
-    if (state.inputBuffer.length === 0 && digit !== '1' && digit !== '2') return;
-    if (state.inputBuffer.length >= 3) state.inputBuffer = '';
+    if (state.inputBuffer.length === 0 || state.inputBuffer.length >= 3) {
+      if (digit !== '1' && digit !== '2') return;
+      state.inputBuffer = '';
+    }
 
     state.inputBuffer += digit;
     updateNumpadUI();
@@ -633,20 +679,20 @@
       slot.classList.toggle('current', idx === len);
     });
 
-    const isFirstDigit = len === 0;
+    const restrictToOneTwo = len === 0 || len >= 3;
     els.numpadButtons.forEach((btn) => {
       const d = btn.dataset.digit;
-      btn.disabled = isFirstDigit && d !== '1' && d !== '2';
+      btn.disabled = restrictToOneTwo && d !== '1' && d !== '2';
     });
 
-    if (isFirstDigit) {
+    if (len === 0) {
       els.inputHint.textContent = '1桁目は「1」または「2」をタップ';
     } else if (len === 1) {
       els.inputHint.textContent = '残り2桁（3桁目で即確定）';
     } else if (len === 2) {
       els.inputHint.textContent = 'あと1桁タップで自動確定';
     } else {
-      els.inputHint.textContent = '確定済み（続けて次の番号を入力可能）';
+      els.inputHint.textContent = '確定済み（次の番号は「1」または「2」から入力）';
     }
   }
 
@@ -710,6 +756,8 @@
 
   function clearActiveSeat() {
     state.activeSeat = null;
+    state.inputBuffer = '';
+    updateNumpadUI();
     if (state.autoResetTimer) {
       clearTimeout(state.autoResetTimer);
       state.autoResetTimer = null;
@@ -807,7 +855,7 @@
 
         const arrowPath = document.createElementNS(svgNS, 'path');
         arrowPath.setAttribute('d', 'M 0 1 L 10 5 L 0 9 z');
-        arrowPath.setAttribute('fill', '#dc2626');
+        arrowPath.setAttribute('fill', '#da291c');
         marker.appendChild(arrowPath);
         defs.appendChild(marker);
         els.guideSvg.appendChild(defs);
